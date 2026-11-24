@@ -22,7 +22,6 @@ except ImportError:
 # ==========================================
 # 🌟 GLOBAL HARDCODED DEVICE ID (Fix for 4101 Error)
 # ==========================================
-# Ab poora script (Token Refresh + WebSocket) sirf isi ek Device ID ka use karega
 HARDCODED_DEVICE_ID = "fcfe6d42865295bfb12aebcdfdfafe7b"
 
 # ==========================================
@@ -43,9 +42,9 @@ def change_room_api():
     action = request.args.get('action')
     
     if new_room and new_room.startswith("C_"):
-        GLOBAL_DYNAMIC_ROOM = new_room
+        GLOBAL_DYNAMIC_ROOM = new_room.strip()
         action_msg = " + AUTO TAKE SEAT & MUTE" if action == "take_seat" else ""
-        return f"✅ SUCCESS: Server memory update ho gayi! Sabhi bots ab {new_room} me shift ho jayenge{action_msg}."
+        return f"✅ SUCCESS: Server memory update ho gayi! Sabhi bots ab {GLOBAL_DYNAMIC_ROOM} me shift ho jayenge{action_msg}."
     return "❌ ERROR: Ghalat Room ID."
 
 def keep_alive():
@@ -79,9 +78,7 @@ def encrypt_des_ede(plaintext, key):
     except Exception:
         return None
 
-# 🔥 PERFECT TOKEN REFRESH LOGIC (Ab Hardcoded Device ID ke sath)
 def refresh_single_token(current_token, decryption_key):
-    # Random ID ko hata diya gaya hai, ab global hardcoded ID use hoga
     device_id = HARDCODED_DEVICE_ID
     
     decoded_token = unquote(current_token)
@@ -105,11 +102,11 @@ def refresh_single_token(current_token, decryption_key):
         'User-Agent': 'okhttp/3.12.1', 'Accept-Encoding': 'gzip',
         'Content-Type': 'application/x-www-form-urlencoded', 'x-cpuarch': 'aarch64',
         'x-devicetype': 'google Pixel 5', 'x-sdk-ver': '28', 'x-app-name': 'olaparty',
-        'x-simciso': 'in', 'x-client-net': '1', 'x-app-lastver': '55201', 'x-lang': 'en_in',
-        'x-app-ver': '55201', 'x-app-real-ver': '55201', 'x-os-ver': '16', 'x-ostype': 'android',
+        'x-simciso': 'in', 'x-client-net': '1', 'x-app-lastver': '55601', 'x-lang': 'en_in',
+        'x-app-ver': '55201', 'x-app-real-ver': '55601', 'x-os-ver': '16', 'x-ostype': 'android',
         'x-auth-token': current_token, 
-        'x-deviceid': device_id, # 👈 API ko wahi fixed ID jayegi
-        'x-olaparty-ver': '55201'
+        'x-deviceid': device_id,
+        'x-olaparty-ver': '55601'
     }
     data = {'app': 'olaparty', 's_t': s_t_old, 'uid': uid, 'c_auth': c_auth, 'appId': 'ikxd'}
     
@@ -269,7 +266,7 @@ def generate_heartbeat_packet(target_cid):
     return bytes.fromhex(base_hex.replace(" ", ""))
 
 # ==========================================
-# 🤖 4. BOT WORKER (NEW CONNECTION LOGIC)
+# 🤖 4. BOT WORKER (SHIFT -> 90s NO HB -> RE-ENTER -> NORMAL HB)
 # ==========================================
 def run_single_bot(bot_num, account_ref, original_room_cid):
     bot_uid = None
@@ -285,14 +282,11 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
                 bot_uid = account_ref["user"][k]
                 break
                 
-    bot_token = account_ref.get("token", "").strip()
-    
-    # Random ya JSON ID ignore karo, sirf HARDCODED_DEVICE_ID use hoga
     bot_device_id = HARDCODED_DEVICE_ID
 
     def on_open(ws):
         def run():
-            current_room = original_room_cid
+            current_room = GLOBAL_DYNAMIC_ROOM if GLOBAL_DYNAMIC_ROOM else original_room_cid
             r_version = determine_version(current_room)
             
             try:
@@ -316,15 +310,17 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
                 else:
                     print(f"⚠️ [Bot {bot_num}] JSON me UID nahi mila!")
 
+                ticks = 0
                 while True:
-                    time.sleep(40)
+                    time.sleep(1)
                     target_room = GLOBAL_DYNAMIC_ROOM if GLOBAL_DYNAMIC_ROOM else original_room_cid
                     
                     if current_room != target_room:
-                        print(f"🚀 [Bot {bot_num}] Shifting to NEW Room: {target_room}")
+                        print(f"🚀 [Bot {bot_num}] Direct Entering NEW Room: {target_room}")
                         current_room = target_room
                         r_version = determine_version(current_room)
                         
+                        # 1. Naye room me direct enter + sit + mute
                         ws.send(get_v1_enter_packet(current_room) if r_version == "V1" else get_v2_enter_packet(current_room), opcode=websocket.ABNF.OPCODE_BINARY)
                         time.sleep(1)
                         
@@ -342,7 +338,32 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
                                 time.sleep(0.02)
                             print(f"🔇 [Bot {bot_num}] Naye room me Mute kar liya! (UID: {bot_uid})")
 
-                    ws.send(generate_heartbeat_packet(current_room), opcode=websocket.ABNF.OPCODE_BINARY)
+                        # 2. 90 second tak koi heartbeat nahi bhejni (ID offline hone ke liye)
+                        print(f"⏳ [Bot {bot_num}] 90s tak Heartbeat band (Offline mode)...")
+                        shifted_again = False
+                        for _ in range(90):
+                            time.sleep(1)
+                            latest_room = GLOBAL_DYNAMIC_ROOM if GLOBAL_DYNAMIC_ROOM else original_room_cid
+                            if latest_room != current_room:
+                                shifted_again = True
+                                break
+                        if shifted_again:
+                            continue
+
+                        # 3. 90 second baad usi room me sirf re-enter
+                        print(f"🔄 [Bot {bot_num}] 90s pure! Ab usi room ({current_room}) me sirf Re-Enter kar raha hu...")
+                        ws.send(get_v1_enter_packet(current_room) if r_version == "V1" else get_v2_enter_packet(current_room), opcode=websocket.ABNF.OPCODE_BINARY)
+                        time.sleep(1)
+
+                        # 4. Uske baad normal current room ke hisab se heartbeat start
+                        ws.send(generate_heartbeat_packet(current_room), opcode=websocket.ABNF.OPCODE_BINARY)
+                        ticks = 0
+                        continue
+
+                    ticks += 1
+                    if ticks >= 40:
+                        ws.send(generate_heartbeat_packet(current_room), opcode=websocket.ABNF.OPCODE_BINARY)
+                        ticks = 0
                     
             except Exception as e:
                 pass
@@ -353,14 +374,14 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
 
     def connect_ws():
         while True:
+            bot_token = account_ref.get("token", "").strip()
             current_ws_id = str(int(time.time() * 1000))
             
-            # ✅ LIST FORMAT HEADERS & URL TOKEN
             bot_url = f"wss://i-875.olaparty.com/ikxd_cproxy?token={bot_token}"
             
             headers = [
                 "X-App-Channel: official",
-                "X-DeviceType: Google",
+                "X-DeviceType: Sony",
                 "X-Sdk-Ver: 36",
                 "X-App-Name: olaparty",
                 "X-SimCIso: in",
@@ -369,16 +390,16 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
                 "X-App-LastVer: ",
                 "X-Apk-Abi: abi64",
                 "X-Lang: en_in",
-                "X-App-Ver: 52303",
-                "X-App-Real-Ver: 52303",
+                "X-App-Ver: 55601",
+                "X-App-Real-Ver: 55601",
                 "X-Os-Ver: 16",
                 f"X-Auth-Token: {bot_token}",
                 "X-OsType: android",
                 f"X-Request-WsId: {current_ws_id}",
-                f"X-DeviceId: {bot_device_id}", # 👈 Headers me bhi API ko wahi fixed ID jayegi
+                f"X-DeviceId: {bot_device_id}",
                 "X-Last-Seqid: 0",
                 "Origin: wss://i-875.olaparty.com",
-                "User-Agent: com.live.party/3185 (Linux; U; Android 16; en_IN; Pixal; Build/BP2A.250605.031.A3; Cronet/93.0.4533.0)"
+                "User-Agent: com.live.party/3185 (Linux; U; Android 16; en_IN; erection; Build/BP2A.250605.031.A3; Cronet/93.0.4533.0)"
             ]
             
             ws = websocket.WebSocketApp(bot_url, header=headers, on_open=on_open)
