@@ -20,10 +20,9 @@ except ImportError:
     sys.exit()
 
 # ==========================================
-# 🌟 GLOBAL HARDCODED DEVICE ID (Fix for 4101 Error)
+# 🌟 FALLBACK DEVICE ID
 # ==========================================
-# Ab poora script (Token Refresh + WebSocket) sirf isi ek Device ID ka use karega
-HARDCODED_DEVICE_ID = "fcfe6d42865295bfb12aebcdfdfafe7b"
+DEFAULT_DEVICE_ID = "8be0d7e836ec303b35786b982ce9b6ba"
 
 # ==========================================
 # 🌐 1. FLASK SERVER & DYNAMIC ROOM API
@@ -34,7 +33,7 @@ GLOBAL_DYNAMIC_ROOM = None
 @app.route('/')
 def home():
     current = GLOBAL_DYNAMIC_ROOM if GLOBAL_DYNAMIC_ROOM else "Default rooms.txt"
-    return f"🚀 Mega Bot is Live! <br>Current Target Room: {current} <br>(Online Viewer + Dynamic Shift + 12H Auto-Restart Sync)"
+    return f"🚀 Mega Bot is Live! <br>Current Target Room: {current} <br>(Block Device ID + Dynamic Shift + 12H Auto-Restart Sync)"
 
 @app.route('/change_room')
 def change_room_api():
@@ -57,6 +56,7 @@ def keep_alive():
 # ==========================================
 IV = b'01234567'
 GLOBAL_ACCOUNTS_DB = {} 
+ACCOUNT_DEVICE_MAP = {} # Har UID ki apni Device ID memory me yaad rakhne ke liye
 
 def decrypt_des_ede(ciphertext_b64, key):
     try:
@@ -79,10 +79,8 @@ def encrypt_des_ede(plaintext, key):
     except Exception:
         return None
 
-# 🔥 PERFECT TOKEN REFRESH LOGIC (Ab Hardcoded Device ID ke sath)
-def refresh_single_token(current_token, decryption_key):
-    # Random ID ko hata diya gaya hai, ab global hardcoded ID use hoga
-    device_id = HARDCODED_DEVICE_ID
+def refresh_single_token(current_token, decryption_key, acc_device_id=None):
+    device_id = acc_device_id if acc_device_id else DEFAULT_DEVICE_ID
     
     decoded_token = unquote(current_token)
     parts = decoded_token.split(',')
@@ -108,7 +106,7 @@ def refresh_single_token(current_token, decryption_key):
         'x-simciso': 'in', 'x-client-net': '1', 'x-app-lastver': '55201', 'x-lang': 'en_in',
         'x-app-ver': '55201', 'x-app-real-ver': '55201', 'x-os-ver': '16', 'x-ostype': 'android',
         'x-auth-token': current_token, 
-        'x-deviceid': device_id, # 👈 API ko wahi fixed ID jayegi
+        'x-deviceid': device_id,
         'x-olaparty-ver': '55201'
     }
     data = {'app': 'olaparty', 's_t': s_t_old, 'uid': uid, 'c_auth': c_auth, 'appId': 'ikxd'}
@@ -153,15 +151,19 @@ def background_token_refresher():
         for _ in range(12): time.sleep(3600)
             
         print("\n🔄 [AUTO-REFRESH] 12 Hours Completed! Refresh Cycle Started...")
-        accounts = GLOBAL_ACCOUNTS_DB.get("accountInfos", [])
+        raw_items = GLOBAL_ACCOUNTS_DB.get("accountInfos", [])
+        # Sirf asli accounts filter karo (device_id marker blocks ko chhod kar)
+        accounts = [item for item in raw_items if "token" in item]
         
         def worker(acc):
-            result = refresh_single_token(acc.get("token"), acc.get("sessionKey"))
+            uid_key = str(acc.get("uuid") or acc.get("uid") or acc.get("token"))
+            acc_dev = ACCOUNT_DEVICE_MAP.get(uid_key, DEFAULT_DEVICE_ID)
+            result = refresh_single_token(acc.get("token"), acc.get("sessionKey"), acc_dev)
             if result:
                 acc["token"] = result["token"]
                 acc["sessionKey"] = result["session_key"]
                 acc["localTimestamp"] = int(time.time() * 1000)
-                print(f"✅ Token Refreshed: {acc.get('userName', 'Unknown')}")
+                print(f"✅ Token Refreshed: {acc.get('userName', 'Unknown')} (Dev: {acc_dev[:8]}...)")
                 
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
             executor.map(worker, accounts)
@@ -269,9 +271,9 @@ def generate_heartbeat_packet(target_cid):
     return bytes.fromhex(base_hex.replace(" ", ""))
 
 # ==========================================
-# 🤖 4. BOT WORKER (NEW CONNECTION LOGIC)
+# 🤖 4. BOT WORKER
 # ==========================================
-def run_single_bot(bot_num, account_ref, original_room_cid):
+def run_single_bot(bot_num, account_ref, original_room_cid, assigned_device_id):
     bot_uid = None
     keys = ["uid", "userId", "uuid", "user_id"]
     for k in keys:
@@ -286,9 +288,7 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
                 break
                 
     bot_token = account_ref.get("token", "").strip()
-    
-    # Random ya JSON ID ignore karo, sirf HARDCODED_DEVICE_ID use hoga
-    bot_device_id = HARDCODED_DEVICE_ID
+    bot_device_id = assigned_device_id.strip()
 
     def on_open(ws):
         def run():
@@ -312,7 +312,7 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
                     for s in range(0, 16):
                         ws.send(get_v1_mute_packet(current_room, bot_uid, s), opcode=websocket.ABNF.OPCODE_BINARY)
                         time.sleep(0.02)
-                    print(f"🔇 [Bot {bot_num}] Khud ko Mute kar liya! (UID: {bot_uid})")
+                    print(f"🔇 [Bot {bot_num}] Mute! (UID: {bot_uid} | Dev: {bot_device_id[:8]}...)")
                 else:
                     print(f"⚠️ [Bot {bot_num}] JSON me UID nahi mila!")
 
@@ -340,7 +340,7 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
                             for s in range(0, 16):
                                 ws.send(get_v1_mute_packet(current_room, bot_uid, s), opcode=websocket.ABNF.OPCODE_BINARY)
                                 time.sleep(0.02)
-                            print(f"🔇 [Bot {bot_num}] Naye room me Mute kar liya! (UID: {bot_uid})")
+                            print(f"🔇 [Bot {bot_num}] Naye room me Mute! (UID: {bot_uid})")
 
                     ws.send(generate_heartbeat_packet(current_room), opcode=websocket.ABNF.OPCODE_BINARY)
                     
@@ -354,8 +354,6 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
     def connect_ws():
         while True:
             current_ws_id = str(int(time.time() * 1000))
-            
-            # ✅ LIST FORMAT HEADERS & URL TOKEN
             bot_url = f"wss://i-875.olaparty.com/ikxd_cproxy?token={bot_token}"
             
             headers = [
@@ -375,7 +373,7 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
                 f"X-Auth-Token: {bot_token}",
                 "X-OsType: android",
                 f"X-Request-WsId: {current_ws_id}",
-                f"X-DeviceId: {bot_device_id}", # 👈 Headers me bhi API ko wahi fixed ID jayegi
+                f"X-DeviceId: {bot_device_id}",
                 "X-Last-Seqid: 0",
                 "Origin: wss://i-875.olaparty.com",
                 "User-Agent: com.live.party/3185 (Linux; U; Android 16; en_IN; Pixal; Build/BP2A.250605.031.A3; Cronet/93.0.4533.0)"
@@ -393,7 +391,7 @@ def run_single_bot(bot_num, account_ref, original_room_cid):
 def main():
     os.system('cls' if os.name == 'nt' else 'clear')
     print("==================================================")
-    print("🔥 MEGA BOT: VIEWER + TERMUX SHIFT + AUTO SEAT & MUTE 🔥")
+    print("🔥 MEGA BOT: VIEWER + TERMUX SHIFT + BLOCK DEVICE ID 🔥")
     print("==================================================")
     threading.Thread(target=keep_alive, daemon=True).start()
 
@@ -405,30 +403,53 @@ def main():
         with open("accounts.json", "r", encoding="utf-8") as f:
             global GLOBAL_ACCOUNTS_DB
             GLOBAL_ACCOUNTS_DB = json.load(f)
-            acc_list = GLOBAL_ACCOUNTS_DB.get("accountInfos", [])
+            raw_items = GLOBAL_ACCOUNTS_DB.get("accountInfos", [])
     except Exception as e:
         print("❌ JSON Error:", e)
         return
 
+    # 🧠 SMART BLOCK PARSER: Har 5 accounts ke baad aane wali {"device_id": "..."} ko upar ke accounts se jodta hai
+    parsed_accounts = []
+    pending_batch = []
+    
+    for item in raw_items:
+        # Agar ye item sirf device_id wala marker hai (isme token nahi hai)
+        if ("device_id" in item or "deviceId" in item) and "token" not in item:
+            dev_id = (item.get("device_id") or item.get("deviceId") or DEFAULT_DEVICE_ID).strip()
+            for acc in pending_batch:
+                uid_key = str(acc.get("uuid") or acc.get("uid") or acc.get("token"))
+                ACCOUNT_DEVICE_MAP[uid_key] = dev_id
+                parsed_accounts.append((acc, dev_id))
+            pending_batch = []
+        elif "token" in item:
+            pending_batch.append(item)
+            
+    # Agar aakhiri me koi batch bacha ho jiske baad device_id na likhi ho
+    for acc in pending_batch:
+        dev_id = (acc.get("device_id") or acc.get("deviceId") or DEFAULT_DEVICE_ID).strip()
+        uid_key = str(acc.get("uuid") or acc.get("uid") or acc.get("token"))
+        ACCOUNT_DEVICE_MAP[uid_key] = dev_id
+        parsed_accounts.append((acc, dev_id))
+
     with open("rooms.txt", "r", encoding="utf-8") as file: 
         rooms = [line.strip() for line in file if line.strip().startswith("C_")]
         
-    if not acc_list or not rooms: 
+    if not parsed_accounts or not rooms: 
         return
 
     threading.Thread(target=background_token_refresher, daemon=True).start()
 
     bot_counter = 1
     for i, room_id in enumerate(rooms):
-        room_accs = acc_list[i*97 : (i+1)*97]
+        room_accs = parsed_accounts[i*100 : (i+1)*100]
         if not room_accs: continue
             
-        for acc in room_accs:
-            run_single_bot(bot_counter, acc, room_id)
+        for acc, dev_id in room_accs:
+            run_single_bot(bot_counter, acc, room_id, dev_id)
             bot_counter += 1
             time.sleep(0.3)
 
-    print("\n✅ All Bots deployed! Termux shift system is active.")
+    print(f"\n✅ Total {len(parsed_accounts)} Bots deployed! Har group apni-apni Device ID par chal raha hai.")
     while True: 
         time.sleep(100)
 
